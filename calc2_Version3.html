@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>حاسبة الأقساط المتطورة</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Tahoma,Arial,sans-serif;margin:20px;background:#f7fafc;}
+    .card{max-width:960px;margin:0 auto;border:1px solid #e5e7eb;border-radius:12px;padding:16px;background:#fff;box-shadow:0 2px 12px #0001}
+    h1{margin:0 0 16px}
+    .grid{display:grid;gap:12px}
+    @media(min-width:720px){.grid{grid-template-columns:repeat(2,1fr)}}
+    .row{display:grid;gap:6px}
+    label{font-size:14px;color:#374151}
+    input,select,button{width:100%;padding:10px;border:1px solid #d1d5db;border-radius:10px}
+    button{cursor:pointer}
+    #btns{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap}
+    #btns>*{flex:1}
+    .muted{color:#666}
+    table{width:100%;border-collapse:collapse;margin-top:16px}
+    th,td{border:1px solid #e5e7eb;padding:.5rem;text-align:center}
+    th{background:#f9fafb}
+    .note{font-size:12px;color:#666;margin-top:6px}
+    .error{background:#f8d7da;color:#842029;border:1px solid #f5c2c7;padding:8px;margin-bottom:12px;border-radius:6px;font-size:14px;}
+    .success{background:#d1e7dd;color:#0f5132;border:1px solid #badbcc;padding:8px;margin-bottom:12px;border-radius:6px;font-size:14px;}
+    @media (max-width: 650px) {
+      .grid{grid-template-columns:1fr;}
+      .card{padding:6px;}
+      table, th, td {font-size:14px;}
+    }
+  </style>
+  <!-- jsPDF for PDF export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+<div class="card">
+  <h1>حاسبة الأقساط <span style="font-size:18px;color:#38bdf8">المتطورة</span></h1>
+  <div id="alert"></div>
+  <div class="grid">
+    <div class="row"><label for="client">اسم العميل <span style="color:#e11d48">*</span></label><input id="client" type="text" placeholder="اكتب اسم العميل"></div>
+    <div class="row"><label for="amount">مبلغ التمويل <span style="color:#e11d48">*</span></label><input id="amount" type="number" value="10000" step="0.01" min="0"></div>
+    <div class="row"><label for="months">عدد الأشهر <span style="color:#e11d48">*</span></label><input id="months" type="number" value="12" step="1" min="1"></div>
+    <div class="row"><label for="down">الدفعة الأولى</label><input id="down" type="number" value="0" step="0.01" min="0"></div>
+    <div class="row">
+      <label for="calcMethod">طريقة الحساب</label>
+      <select id="calcMethod">
+        <option value="amortized">أقساط متناقص (Amortized)</option>
+        <option value="flat">ثابت (Flat)</option>
+      </select>
+      <div class="note">القسط موحّد للطريقتين حسب: 6م=19%، 12م=38%، 18م=57%.</div>
+    </div>
+    <div class="row"><label for="currency">العملة</label>
+      <select id="currency">
+        <option value="ر.س">ريال</option>
+        <option value="$">دولار</option>
+        <option value="€">يورو</option>
+      </select>
+    </div>
+    <div class="row"><label for="startDate">تاريخ بداية الأقساط</label><input id="startDate" type="date"></div>
+  </div>
+  <div id="btns">
+    <button type="button" onclick="calc()" id="calcBtn">احسب</button>
+    <button type="button" onclick="printSchedule()" id="printBtn" disabled>طباعة</button>
+    <button type="button" onclick="exportPDF()" id="exportPDFBtn" disabled>PDF</button>
+    <button type="button" onclick="exportCSV()" id="exportCSVBtn" disabled>Excel</button>
+    <button type="button" onclick="saveSchedule()" id="saveBtn">حفظ</button>
+    <button type="button" onclick="loadSchedule()" id="loadBtn">استرجاع</button>
+    <button type="button" onclick="resetForm()" id="resetBtn" style="background:#f3f4f6;color:#222;">إعادة تعيين</button>
+    <span class="muted" id="summary" style="flex-basis:100%"></span>
+  </div>
+  <table id="sched" hidden>
+    <thead><tr><th>#</th><th>التاريخ</th><th>الأصل</th><th>الربح</th><th>القسط</th><th>المتبقي</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+<script>
+"use strict";
+
+function showAlert(msg, type="error") {
+  const alertDiv = document.getElementById('alert');
+  alertDiv.innerHTML = `<div class="${type}">${msg}</div>`;
+  if(type==="success") setTimeout(()=>alertDiv.innerHTML='', 3000);
+}
+function clearAlert() {
+  document.getElementById('alert').innerHTML = '';
+}
+function resetForm() {
+  document.getElementById('client').value = '';
+  document.getElementById('amount').value = 10000;
+  document.getElementById('months').value = 12;
+  document.getElementById('down').value = 0;
+  document.getElementById('calcMethod').value = 'amortized';
+  document.getElementById('currency').value = 'ر.س';
+  document.getElementById('startDate').value = '';
+  document.getElementById('sched').hidden = true;
+  document.getElementById('summary').textContent = '';
+  document.getElementById('printBtn').disabled = true;
+  document.getElementById('exportPDFBtn').disabled = true;
+  document.getElementById('exportCSVBtn').disabled = true;
+  clearAlert();
+}
+function r2(n){return Math.round((+n + Number.EPSILON)*100)/100;}
+function getCurrency(){ return document.getElementById('currency').value || "ر.س"; }
+function fmt(n){
+  return Number(r2(n)||0).toLocaleString('ar-SA',{minimumFractionDigits:2,maximumFractionDigits:2}) + " " + getCurrency();
+}
+function z2(x){x=String(x);return (x.length<2?'0':'')+x}
+function toISO(d){const t=new Date(d);return t.getFullYear()+"-"+z2(t.getMonth()+1)+"-"+z2(t.getDate());}
+function addMonths(d,m){const x=new Date(d);x.setMonth(x.getMonth()+m);return x;}
+// إجمالي الربح حسب الأشهر
+function totalMarkup(months){
+  const map={6:0.19, 12:0.38, 18:0.57};
+  if(map[months]!=null) return map[months];
+  return 0.19*(months/6); // افتراضي
+}
+// حل r الشهري لقسط Amortized المطلوب
+function solveMonthlyRate(P, n, target) {
+  if (target <= (P / n) || P <= 0 || n <= 0) return 0;
+  let lo = 0, hi = 1;
+  for (let k = 0; k < 100; k++) {
+    const r = (lo + hi) / 2, a = Math.pow(1 + r, n);
+    const pay = P * (r * a) / (a - 1);
+    if (Math.abs(pay - target) < 0.01) { return r; }
+    if (pay > target) hi = r; else lo = r;
+  }
+  return (lo + hi) / 2;
+}
+function buildRowsFlat(P,n,target,start){
+  const rows=[], base=r2(P/n), interest=r2(target-base); let rem=P;
+  for(let i=1;i<=n;i++){ rem=r2(Math.max(rem-base,0));
+    rows.push({i,date:addMonths(start,i-1),base,interest,pay:r2(base+interest),remain:rem}); }
+  return rows;
+}
+function buildRowsAmortized(P,n,target,start){
+  const r = solveMonthlyRate(P, n, target);
+  if (r === 0) {
+    showAlert("لا يمكن حساب قسط تنازلي بهذه المدخلات. جرب تغيير عدد الأشهر أو المبلغ.", "error");
+    renderRows([]);
+    return [];
+  }
+  const rows=[], bal=P;
+  let balance = P;
+  for(let i=1;i<=n;i++){
+    const interest=r2(balance*r), base=r2(Math.min(target-interest,balance));
+    balance=r2(Math.max(balance-base,0));
+    rows.push({i,date:addMonths(start,i-1),base,interest,pay:r2(base+interest),remain:balance});
+  } return rows;
+}
+function renderRows(rows){
+  const tbl=document.getElementById('sched'), body=tbl.querySelector('tbody');
+  body.innerHTML=''; let sumPay=0,sumInt=0;
+  for(const r of rows){ sumPay+=r.pay; sumInt+=r.interest;
+    const tr=document.createElement('tr');
+    tr.innerHTML='<td>'+r.i+'</td><td>'+toISO(r.date)+'</td><td>'+fmt(r.base)+'</td><td>'+fmt(r.interest)+'</td><td>'+fmt(r.pay)+'</td><td>'+fmt(r.remain)+'</td>';
+    body.appendChild(tr); }
+  tbl.hidden=rows.length===0;
+  document.getElementById('summary').textContent = rows.length
+    ? ('إجمالي المدفوع: '+fmt(sumPay)+' | إجمالي الربح: '+fmt(sumInt)+' | القسط الشهري: '+fmt(rows[0].pay))
+    : '';
+  document.getElementById('printBtn').disabled = rows.length === 0;
+  document.getElementById('exportPDFBtn').disabled = rows.length === 0;
+  document.getElementById('exportCSVBtn').disabled = rows.length === 0;
+}
+function validateInputs(client, amount, months, down) {
+  if(!client.trim()) return "الرجاء إدخال اسم العميل";
+  if(isNaN(amount) || amount <= 0) return "مبلغ التمويل يجب أن يكون رقمًا أكبر من الصفر";
+  if(isNaN(months) || months < 1) return "عدد الأشهر يجب أن يكون رقمًا صحيحًا أكبر من الصفر";
+  if(isNaN(down) || down < 0) return "الدفعة الأولى يجب أن تكون رقمًا أكبر أو يساوي الصفر";
+  if(amount<=down) return "مبلغ الدفعة الأولى لا يمكن أن يكون أكبر أو يساوي مبلغ التمويل";
+  return "";
+}
+function calc(){
+  clearAlert();
+  const client=document.getElementById('client').value;
+  const amount=+document.getElementById('amount').value||0;
+  const down=+document.getElementById('down').value||0;
+  const months=+document.getElementById('months').value||0;
+  const method=document.getElementById('calcMethod').value;
+  const sdStr=document.getElementById('startDate').value||toISO(new Date());
+  const start=new Date(sdStr);
+  const vmsg = validateInputs(client, amount, months, down);
+  if (vmsg) {
+    showAlert(vmsg, "error");
+    renderRows([]);
+    return;
+  }
+  const P=Math.max(amount-down,0);
+  const target=r2((P/months)*(1+totalMarkup(months)));
+  let rows;
+  if (method === 'flat') {
+    rows = buildRowsFlat(P,months,target,start);
+  } else {
+    rows = buildRowsAmortized(P,months,target,start);
+    if (rows.length === 0) return;
+  }
+  renderRows(rows);
+  if(rows.length) showAlert("تم الحساب بنجاح", "success");
+}
+function printSchedule(){
+  calc();
+  if(document.getElementById('printBtn').disabled) {
+    showAlert("لا يوجد جدول للطباعة. الرجاء الحساب أولاً.", "error");
+    return;
+  }
+  const client=document.getElementById('client').value||'';
+  const summary=document.getElementById('summary').textContent;
+  const tbl=document.getElementById('sched').outerHTML;
+  const html='<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">'+
+    '<title>طباعة الجدول</title><style>body{font-family:system-ui,Segoe UI,Tahoma,Arial,sans-serif;margin:20px}table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #e5e7eb;padding:.5rem;text-align:center}th{background:#f9fafb}</style></head><body>'+
+    '<h3>اسم العميل: '+(client||'-')+'</h3><div>'+summary+'</div>'+tbl+
+    '<script>window.onload=function(){window.print();};<\/script></body></html>';
+  const w=window.open('','_blank'); w.document.write(html); w.document.close();
+}
+function exportPDF(){
+  calc();
+  if(document.getElementById('exportPDFBtn').disabled) return;
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: "landscape" });
+  let y = 10;
+  doc.setFont("Arial");
+  doc.text("اسم العميل: " + (document.getElementById('client').value||'-'), 10, y);
+  y+=8;
+  doc.text(document.getElementById('summary').textContent, 10, y);
+  y+=8;
+  // Headings
+  doc.text("جدول السداد:", 10, y);
+  y+=8;
+  // جدول السداد
+  const tbl=document.getElementById('sched');
+  let headers = [], rows = [];
+  tbl.querySelectorAll('th').forEach(th=>headers.push(th.textContent));
+  tbl.querySelectorAll('tbody tr').forEach(tr=>{
+    let r = [];
+    tr.querySelectorAll('td').forEach(td=>r.push(td.textContent));
+    rows.push(r);
+  });
+  doc.autoTable({ head: [headers], body: rows, startY: y, styles:{font:"Arial", halign:'center'} });
+  doc.save("schedule.pdf");
+}
+function exportCSV(){
+  calc();
+  if(document.getElementById('exportCSVBtn').disabled) return;
+  const tbl=document.getElementById('sched');
+  let csv = '';
+  tbl.querySelectorAll('thead tr th').forEach(th=>{
+    csv += `"${th.textContent}",`;
+  });
+  csv = csv.slice(0, -1) + '\n';
+  tbl.querySelectorAll('tbody tr').forEach(tr=>{
+    tr.querySelectorAll('td').forEach(td=>{
+      csv += `"${td.textContent}",`;
+    });
+    csv = csv.slice(0, -1) + '\n';
+  });
+  const blob = new Blob([csv], {type: 'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'schedule.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+function saveSchedule() {
+  const data = {
+    client: document.getElementById('client').value,
+    amount: document.getElementById('amount').value,
+    months: document.getElementById('months').value,
+    down: document.getElementById('down').value,
+    method: document.getElementById('calcMethod').value,
+    currency: document.getElementById('currency').value,
+    startDate: document.getElementById('startDate').value
+  };
+  localStorage.setItem('lastSchedule', JSON.stringify(data));
+  showAlert("تم حفظ البيانات!", "success");
+}
+function loadSchedule() {
+  const data = JSON.parse(localStorage.getItem('lastSchedule'));
+  if (data) {
+    document.getElementById('client').value = data.client;
+    document.getElementById('amount').value = data.amount;
+    document.getElementById('months').value = data.months;
+    document.getElementById('down').value = data.down;
+    document.getElementById('calcMethod').value = data.method;
+    document.getElementById('currency').value = data.currency;
+    document.getElementById('startDate').value = data.startDate;
+    calc();
+    showAlert("تم الاسترجاع!", "success");
+  } else {
+    showAlert("لا توجد بيانات محفوظة!", "error");
+  }
+}
+// احسب تلقائياً عند تغيير الحقول
+document.getElementById('amount').addEventListener('blur', calc);
+document.getElementById('months').addEventListener('blur', calc);
+document.getElementById('down').addEventListener('blur', calc);
+document.getElementById('calcMethod').addEventListener('change', calc);
+document.getElementById('currency').addEventListener('change', calc);
+document.getElementById('startDate').addEventListener('change', calc);
+
+// دعم تصدير PDF مع جدول (باستخدام jsPDF autotable)
+window.addEventListener('DOMContentLoaded', ()=>{
+  // تحميل jsPDF autotable ديناميكياً
+  if (!window.jspdf || !window.jspdf.jsPDF) return;
+  const script = document.createElement('script');
+  script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js';
+  document.head.appendChild(script);
+});
+</script>
+</body>
+</html>
